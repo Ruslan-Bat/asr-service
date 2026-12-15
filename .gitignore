@@ -1,0 +1,26 @@
+# Virtual environments & caches
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Local environment secrets
+.env
+.env.*
+!.env.example
+
+# Benchmarks & temporary media
+bench_audio/
+bench_out/
+*.log
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

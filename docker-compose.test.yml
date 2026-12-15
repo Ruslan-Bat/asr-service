@@ -1,0 +1,32 @@
+services:
+  api:
+    environment:
+      RETRY_DELAYS_SEC: "1,2,3"
+      WEBHOOK_ALLOW_HTTP: "true"
+      BACKPRESSURE_CACHE_TTL_SEC: "0"
+      RATE_LIMIT_REQUESTS: "200"
+
+  worker:
+    environment:
+      ASR_ENGINE: mock
+      LEASE_DURATION_SEC: "10"
+      LEASE_RENEW_INTERVAL_SEC: "3"
+      RETRY_DELAYS_SEC: "1,2,3"
+      MAX_RETRIES: "3"
+      MAX_LEASE_RECOVERIES: "3"
+      MOCK_EXIT_ON_OOM: "false"
+
+  sweeper:
+    environment:
+      RETRY_DELAYS_SEC: "1,2,3"
+      SWEEPER_RECOVERY_INTERVAL_SEC: "2"
+      PENDING_STALE_SEC: "3"
+      QUEUED_STALE_SEC: "5"
+      QUEUED_HARD_STALE_SEC: "30"
+      SWEEPER_CLEANUP_INTERVAL_SEC: "3"
+      SWEEPER_WEBHOOK_INTERVAL_SEC: "1"
+      SWEEPER_ORPHAN_SCAN_INTERVAL_SEC: "5"
+      MEDIA_RETENTION_HOURS: "0"
+      ORPHAN_MEDIA_AGE_HOURS: "0"
+      MULTIPART_ABORT_AGE_HOURS: "0"
+      WEBHOOK_ALLOW_HTTP: "true"

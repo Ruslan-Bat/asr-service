@@ -1,0 +1,192 @@
+include:
+  - path: docker-compose.infra.yml
+
+services:
+  migrations:
+    image: asr-api:local
+    build:
+      context: .
+      dockerfile: backend/api/Dockerfile
+    restart: "no"
+    command: ["alembic", "upgrade", "head"]
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://asr:asr_dev_password@postgres:5432/asr}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - asr-net
+
+  api:
+    image: asr-api:local
+    build:
+      context: .
+      dockerfile: backend/api/Dockerfile
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://asr:asr_dev_password@postgres:5432/asr}
+      RABBITMQ_URL: ${RABBITMQ_URL:-amqp://asr:asr_dev_password@rabbitmq:5672/}
+      S3_ENDPOINT_URL: http://seaweedfs:8333
+      S3_PUBLIC_ENDPOINT_URL: ${S3_PUBLIC_ENDPOINT_URL:-http://localhost:8333}
+      KEYCLOAK_ISSUER: ${KEYCLOAK_ISSUER:-http://localhost/auth/realms/asr}
+      KEYCLOAK_JWKS_URL: ${KEYCLOAK_JWKS_URL:-http://keycloak:8080/auth/realms/asr/protocol/openid-connect/certs}
+      KEYCLOAK_AUDIENCE: ${KEYCLOAK_AUDIENCE:-asr-api}
+    expose:
+      - "8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      seaweedfs-init:
+        condition: service_completed_successfully
+      migrations:
+        condition: service_completed_successfully
+      keycloak:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=3)",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
+    networks:
+      - asr-net
+
+  worker:
+    image: asr-worker:local
+    build:
+      context: .
+      dockerfile: backend/worker/Dockerfile
+      args:
+        CUDA_IMAGE: ${CUDA_IMAGE:-nvidia/cuda:12.6.3-cudnn-runtime-ubuntu24.04}
+    restart: unless-stopped
+    stop_grace_period: 5m
+    read_only: true
+    mem_limit: ${WORKER_MEM_LIMIT:-6g}
+    tmpfs:
+      - /tmp:size=${WORKER_TMP_SIZE:-2g}
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://asr:asr_dev_password@postgres:5432/asr}
+      RABBITMQ_URL: ${RABBITMQ_URL:-amqp://asr:asr_dev_password@rabbitmq:5672/}
+      S3_ENDPOINT_URL: http://seaweedfs:8333
+      S3_PUBLIC_ENDPOINT_URL: ${S3_PUBLIC_ENDPOINT_URL:-http://localhost:8333}
+      ASR_ENGINE: ${ASR_ENGINE:-mock}
+      HF_HOME: /home/appuser/.cache/huggingface
+    expose:
+      - "8001"
+    volumes:
+      - hf_cache:/home/appuser/.cache/huggingface
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      seaweedfs-init:
+        condition: service_completed_successfully
+      migrations:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health/ready', timeout=3)",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+      start_period: 20s
+    networks:
+      - asr-net
+
+  sweeper:
+    image: asr-sweeper:local
+    build:
+      context: .
+      dockerfile: backend/sweeper/Dockerfile
+    restart: unless-stopped
+    stop_grace_period: 30s
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://asr:asr_dev_password@postgres:5432/asr}
+      RABBITMQ_URL: ${RABBITMQ_URL:-amqp://asr:asr_dev_password@rabbitmq:5672/}
+      S3_ENDPOINT_URL: http://seaweedfs:8333
+      S3_PUBLIC_ENDPOINT_URL: ${S3_PUBLIC_ENDPOINT_URL:-http://localhost:8333}
+    expose:
+      - "8002"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      seaweedfs-init:
+        condition: service_completed_successfully
+      migrations:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8002/health/ready', timeout=3)",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
+    networks:
+      - asr-net
+
+  nginx:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    environment:
+      NGINX_ENVSUBST_FILTER: "^S3_CORS_"
+      S3_CORS_ORIGIN_REGEX: ${S3_CORS_ORIGIN_REGEX:-http://localhost:5173}
+    ports:
+      - "80:80"
+      - "8333:8333"
+    volumes:
+      - ./infra/nginx/default.conf.template:/etc/nginx/templates/default.conf.template:ro
+    depends_on:
+      api:
+        condition: service_healthy
+      seaweedfs:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:80/openapi.json"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 5s
+    networks:
+      - asr-net
+
+volumes:
+  hf_cache:

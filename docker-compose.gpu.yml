@@ -1,0 +1,38 @@
+services:
+  model-downloader:
+    image: asr-worker:local
+    build:
+      context: .
+      dockerfile: backend/worker/Dockerfile
+      args:
+        CUDA_IMAGE: ${CUDA_IMAGE:-nvidia/cuda:12.6.3-cudnn-runtime-ubuntu24.04}
+    profiles: ["init"]
+    restart: "no"
+    command: ["python", "-m", "backend.worker.download_model"]
+    environment:
+      ASR_MODEL_NAME: ${ASR_MODEL_NAME:-large-v3-turbo}
+      HF_HOME: /home/appuser/.cache/huggingface
+      HF_HUB_OFFLINE: "0"
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    volumes:
+      - hf_cache:/home/appuser/.cache/huggingface
+    networks:
+      - asr-net
+
+  worker:
+    environment:
+      ASR_ENGINE: faster_whisper
+      ASR_MODEL_NAME: ${ASR_MODEL_NAME:-large-v3-turbo}
+      ASR_COMPUTE_TYPE: ${ASR_COMPUTE_TYPE:-int8_float16}
+      ASR_BATCH_SIZE: ${ASR_BATCH_SIZE:-4}
+      ASR_BEAM_SIZE: ${ASR_BEAM_SIZE:-2}
+      ASR_CONDITION_ON_PREVIOUS_TEXT: ${ASR_CONDITION_ON_PREVIOUS_TEXT:-false}
+      ASR_CPU_THREADS: ${ASR_CPU_THREADS:-4}
+      HF_HUB_OFFLINE: "1"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]

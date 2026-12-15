@@ -1,0 +1,155 @@
+# CORS origin allowlist for S3 presigned media responses (port 8333).
+# Only S3_CORS_* variables are substituted via NGINX_ENVSUBST_FILTER.
+# Separate multiple origins with '|', e.g.: http://localhost:5173|https://asr.example.com
+map $http_origin $s3_cors_origin {
+    default "";
+    "~^(${S3_CORS_ORIGIN_REGEX})$" $http_origin;
+}
+
+# ==============================================================================
+# Server 1: Public HTTP API + Keycloak OIDC reverse proxy (port 80)
+# ==============================================================================
+server {
+    listen 80;
+    server_name localhost _;
+
+    client_max_body_size 512m;
+    client_body_timeout 600s;
+    proxy_read_timeout 600s;
+    proxy_send_timeout 600s;
+    send_timeout 600s;
+    proxy_request_buffering off;
+
+    # Block internal observability endpoints and Keycloak admin/master realm externally.
+    location = /metrics {
+        return 403;
+    }
+
+    location ^~ /metrics/ {
+        return 403;
+    }
+
+    location = /health {
+        return 403;
+    }
+
+    location ^~ /health/ {
+        return 403;
+    }
+
+    location ^~ /auth/admin {
+        return 403;
+    }
+
+    location ^~ /auth/realms/master {
+        return 403;
+    }
+
+    # FastAPI HTTP API and OpenAPI docs (CORS is managed exclusively by FastAPI).
+    location ^~ /v1/ {
+        proxy_pass http://api:8000;
+        proxy_http_version 1.1;
+        proxy_buffering off;
+        proxy_request_buffering off;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Connection "";
+    }
+
+    location = /docs {
+        proxy_pass http://api:8000;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    location = /openapi.json {
+        proxy_pass http://api:8000;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    # Keycloak public realm endpoints and static login resources.
+    location ^~ /auth/realms/asr/ {
+        proxy_pass http://keycloak:8080;
+        proxy_http_version 1.1;
+        proxy_buffer_size 128k;
+        proxy_buffers 4 256k;
+        proxy_busy_buffers_size 256k;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $http_host;
+        proxy_set_header X-Forwarded-Port $server_port;
+    }
+
+    location ^~ /auth/resources/ {
+        proxy_pass http://keycloak:8080;
+        proxy_http_version 1.1;
+        proxy_buffer_size 128k;
+        proxy_buffers 4 256k;
+        proxy_busy_buffers_size 256k;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $http_host;
+        proxy_set_header X-Forwarded-Port $server_port;
+    }
+
+    location / {
+        return 404;
+    }
+}
+
+# ==============================================================================
+# Server 2: S3 Presigned Host proxy to SeaweedFS (port 8333)
+# Preserves Host and raw URI for SigV4 signature verification + Range + CORS.
+# ==============================================================================
+server {
+    listen 8333;
+    server_name localhost _;
+
+    client_max_body_size 512m;
+    client_body_timeout 600s;
+    proxy_read_timeout 600s;
+    proxy_send_timeout 600s;
+    send_timeout 600s;
+    proxy_buffering off;
+    proxy_request_buffering off;
+
+    location / {
+        proxy_hide_header Access-Control-Allow-Origin;
+        proxy_hide_header Access-Control-Allow-Methods;
+        proxy_hide_header Access-Control-Allow-Headers;
+        proxy_hide_header Access-Control-Expose-Headers;
+        proxy_hide_header Access-Control-Allow-Credentials;
+
+        if ($request_method = 'OPTIONS') {
+            add_header 'Access-Control-Allow-Origin' $s3_cors_origin always;
+            add_header 'Access-Control-Allow-Methods' 'GET, HEAD, OPTIONS' always;
+            add_header 'Access-Control-Allow-Headers' 'Range, If-Range, Content-Type' always;
+            add_header 'Access-Control-Max-Age' 3600 always;
+            add_header 'Vary' 'Origin' always;
+            return 204;
+        }
+
+        add_header 'Access-Control-Allow-Origin' $s3_cors_origin always;
+        add_header 'Access-Control-Allow-Methods' 'GET, HEAD, OPTIONS' always;
+        add_header 'Access-Control-Expose-Headers' 'Content-Length, Content-Range, Accept-Ranges, ETag' always;
+        add_header 'Vary' 'Origin' always;
+
+        proxy_pass http://seaweedfs:8333;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header Range $http_range;
+        proxy_set_header If-Range $http_if_range;
+        proxy_set_header Connection "";
+    }
+}
