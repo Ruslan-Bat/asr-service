@@ -1,4 +1,4 @@
-"""End-to-end and chaos integration tests (pytest -m integration)."""
+"""End-to-end and chaos integration tests (pytest -m integrations)."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from backend.shared.config import Settings
 from backend.shared.models import Job, WebhookDelivery
 from backend.shared.rabbitmq import ASR_JOBS_QUEUE, RabbitMQClient
 from backend.shared.s3 import S3Storage, build_s3_input_key
-from backend.tests.integration.conftest import (
+from backend.tests.integrations.conftest import (
     fetch_dev_jwt,
     make_valid_wav_bytes,
     poll_job_until,

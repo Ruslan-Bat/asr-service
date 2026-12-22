@@ -7,9 +7,11 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from urllib.parse import unquote
 
 import httpx
 from fastapi import FastAPI
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -29,7 +31,6 @@ from backend.shared.config import Settings
 from backend.shared.models import Job, WebhookDelivery
 from backend.shared.rabbitmq import ASR_JOBS_QUEUE
 from backend.shared.schemas import compute_request_fingerprint
-from backend.tests.unit.conftest import pg_dialect
 
 
 @dataclass
@@ -101,7 +102,7 @@ class _InMemoryTranscriptionSession:
                 obj.updated_at = now
 
     async def execute(self, statement: Any) -> _FakeQueryResult:
-        compiled = statement.compile(dialect=pg_dialect())
+        compiled = statement.compile(dialect=postgresql.dialect()) # type: ignore[no-untyped-call]
         sql_upper = str(compiled).lstrip().upper()
         params = dict(compiled.params)
         now = datetime.now(tz=UTC)
@@ -310,7 +311,9 @@ def _build_multipart_payload(
     for name, value in (fields or {}).items():
         chunks.append(
             (
-                f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'
+                f"--{boundary}\r\n"
+                f'Content-Disposition: form-data; name="{name}"\r\n\r\n'
+                f"{value}\r\n"
             ).encode(),
         )
     chunks.append(f"--{boundary}--\r\n".encode())
@@ -352,6 +355,11 @@ def _build_app(
     app.dependency_overrides[get_rate_limiter] = lambda: limiter
     return app
 
+class _UnsetType:
+    pass
+
+
+_UNSET = _UnsetType()
 
 def _make_job(
     *,
@@ -365,11 +373,27 @@ def _make_job(
     created_at: datetime | None = None,
     media_deleted_at: datetime | None = None,
     transcript_purged_at: datetime | None = None,
-    result_text: str | None = "Hello transcript",
-    result_segments: list[dict[str, Any]] | None = None,
+    result_text: str | _UnsetType | None = _UNSET,
+    result_segments: list[dict[str, Any]] | _UnsetType | None = _UNSET,
 ) -> Job:
     now = created_at or datetime.now(tz=UTC)
     job_id = uuid.uuid4()
+
+    if isinstance(result_text, _UnsetType):
+        resolved_text: str | None = (
+            None if transcript_purged_at is not None else "Hello transcript"
+        )
+    else:
+        resolved_text = result_text
+
+    if isinstance(result_segments, _UnsetType):
+        resolved_segments: list[dict[str, Any]] | None = (
+            None
+            if transcript_purged_at is not None
+            else [{"id": 0, "start": 0.0, "end": 2.0, "text": "Hello transcript"}]
+        )
+    else:
+        resolved_segments = result_segments
     return Job(
         id=job_id,
         user_id=user_id,
@@ -392,12 +416,8 @@ def _make_job(
         language_probability=0.98,
         duration_sec=12.5,
         processing_time_sec=1.2,
-        result_text=result_text,
-        result_segments=(
-            result_segments
-            if result_segments is not None
-            else [{"id": 0, "start": 0.0, "end": 2.0, "text": "Hello transcript"}]
-        ),
+        result_text=resolved_text,
+        result_segments=resolved_segments,
         error_code=None,
         error_message=None,
         publish_seq=1,
@@ -536,7 +556,7 @@ async def test_create_transcription_idempotency_race_integrity_error_deletes_s3_
         async def execute(self, statement: Any) -> _FakeQueryResult:
             # First pre-check sees nothing (simulating concurrent race); after IntegrityError
             # the winner's row is present in the store.
-            compiled = statement.compile(dialect=pg_dialect())
+            compiled = statement.compile(dialect=postgresql.dialect()) # type: ignore[no-untyped-call]
             if "idempotency_key_1" in compiled.params and not self._precheck_done:
                 self._precheck_done = True
                 return _FakeQueryResult([])
@@ -622,17 +642,25 @@ async def test_create_transcription_rejects_blank_or_overlong_idempotency_key() 
         assert long_resp.status_code == 422
 
 
-async def test_list_and_get_transcriptions_pagination_filter_isolation_and_media_url() -> None:
+async def test_list_and_get_transcriptions_pagination_filter_isolation_media_and_purged() -> None:
     now = datetime.now(tz=UTC)
-    j1 = _make_job(user_id="alice", status="completed", created_at=now - timedelta(minutes=2))
+    j1 = _make_job(user_id="alice", status="completed", created_at=now - timedelta(minutes=3))
     j2 = _make_job(
         user_id="alice",
         status="queued",
-        created_at=now - timedelta(minutes=1),
+        created_at=now - timedelta(minutes=2),
         media_deleted_at=now,
     )
+    j_purged = _make_job(
+        user_id="alice",
+        status="completed",
+        created_at=now - timedelta(minutes=1),
+        transcript_purged_at=now,
+        result_text=None,
+        result_segments=None,
+    )
     j3 = _make_job(user_id="bob", status="completed", created_at=now)
-    store = _InMemoryStore(jobs={j1.id: j1, j2.id: j2, j3.id: j3})
+    store = _InMemoryStore(jobs={j1.id: j1, j2.id: j2, j_purged.id: j_purged, j3.id: j3})
     s3 = _FakeS3Storage()
     rmq = _FakeRabbitMQClient()
 
@@ -644,19 +672,29 @@ async def test_list_and_get_transcriptions_pagination_filter_isolation_and_media
         list_resp = await client.get("/v1/transcriptions?limit=1&offset=0")
         assert list_resp.status_code == 200
         payload = list_resp.json()
-        assert payload["total"] == 2
+        assert payload["total"] == 3
         assert len(payload["items"]) == 1
-        assert payload["items"][0]["job_id"] == str(j2.id)
+        assert payload["items"][0]["job_id"] == str(j_purged.id)
 
-        filtered = await client.get("/v1/transcriptions?status=completed")
+        filtered = await client.get("/v1/transcriptions?status=queued")
         assert filtered.status_code == 200
         assert filtered.json()["total"] == 1
-        assert filtered.json()["items"][0]["job_id"] == str(j1.id)
+        assert filtered.json()["items"][0]["job_id"] == str(j2.id)
 
-        # include_media_url=true returns presigned URL when media exists.
+        # include_media_url=true returns presigned URL when media exists; transcript_purged_at None.
         detail_1 = await client.get(f"/v1/transcriptions/{j1.id}?include_media_url=true")
         assert detail_1.status_code == 200
-        assert detail_1.json()["media_url"].startswith("http://localhost:8333/asr-media/")
+        d1 = detail_1.json()
+        assert d1["media_url"].startswith("http://localhost:8333/asr-media/")
+        assert d1["transcript_purged_at"] is None
+
+        # Purged job exposes non-null transcript_purged_at so UI distinguishes purged vs empty.
+        detail_purged = await client.get(f"/v1/transcriptions/{j_purged.id}")
+        assert detail_purged.status_code == 200
+        dp = detail_purged.json()
+        assert dp["transcript_purged_at"] is not None
+        assert dp["text"] is None
+        assert dp["segments"] is None
 
         # media_deleted_at is set on j2 -> media_url must be None.
         detail_2 = await client.get(f"/v1/transcriptions/{j2.id}?include_media_url=true")
@@ -668,7 +706,7 @@ async def test_list_and_get_transcriptions_pagination_filter_isolation_and_media
         assert forbidden.status_code == 404
 
 
-async def test_export_transcription_409_not_completed_410_purged_and_200_rfc8187() -> None:
+async def test_export_transcription_409_410_rfc8187_and_txt_timestamps() -> None:
     queued_job = _make_job(user_id="alice", status="queued")
     purged_job = _make_job(
         user_id="alice",
@@ -681,12 +719,25 @@ async def test_export_transcription_409_not_completed_410_purged_and_200_rfc8187
         user_id="alice",
         status="completed",
         original_filename="\u0437\u0430\u043f\u0438\u0441\u044c.wav",
+        result_text="First line. Second line.",
+        result_segments=[
+            {"id": 0, "start": 0.0, "end": 2.0, "text": "First line."},
+            {"id": 1, "start": 5.0, "end": 9.0, "text": "Second line."},
+        ],
+    )
+    empty_speech_job = _make_job(
+        user_id="alice",
+        status="completed",
+        original_filename="silence.wav",
+        result_text="",
+        result_segments=[],
     )
     store = _InMemoryStore(
         jobs={
             queued_job.id: queued_job,
             purged_job.id: purged_job,
             ready_job.id: ready_job,
+            empty_speech_job.id: empty_speech_job,
         },
     )
     app = _build_app(store=store, s3=_FakeS3Storage(), rmq=_FakeRabbitMQClient(), user_id="alice")
@@ -701,12 +752,43 @@ async def test_export_transcription_409_not_completed_410_purged_and_200_rfc8187
         resp_410 = await client.get(f"/v1/transcriptions/{purged_job.id}/export?format=txt")
         assert resp_410.status_code == 410
 
-        resp_200 = await client.get(f"/v1/transcriptions/{ready_job.id}/export?format=vtt")
-        assert resp_200.status_code == 200
-        assert resp_200.headers["content-type"].startswith("text/vtt")
-        assert 'filename="transcript.vtt"' in resp_200.headers["content-disposition"]
-        assert "filename*=UTF-8''" in resp_200.headers["content-disposition"]
-        assert resp_200.text.startswith("WEBVTT")
+        resp_vtt = await client.get(f"/v1/transcriptions/{ready_job.id}/export?format=vtt")
+        assert resp_vtt.status_code == 200
+        assert resp_vtt.headers["content-type"].startswith("text/vtt")
+        assert 'filename="transcript.vtt"' in resp_vtt.headers["content-disposition"]
+        assert "filename*=UTF-8''" in resp_vtt.headers["content-disposition"]
+        assert resp_vtt.text.startswith("WEBVTT")
+
+        # format=txt&timestamps=false keeps original plain text export and filename.
+        resp_txt_plain = await client.get(
+            f"/v1/transcriptions/{ready_job.id}/export?format=txt&timestamps=false",
+        )
+        assert resp_txt_plain.status_code == 200
+        assert 'filename="transcript.txt"' in resp_txt_plain.headers["content-disposition"]
+        assert resp_txt_plain.text == "First line. Second line.\n"
+
+        # format=txt&timestamps=true renders grouped paragraphs and _timestamps.txt filename.
+        resp_txt_ts = await client.get(
+            f"/v1/transcriptions/{ready_job.id}/export?format=txt&timestamps=true",
+        )
+        assert resp_txt_ts.status_code == 200
+        cd_ts = resp_txt_ts.headers["content-disposition"]
+        assert 'filename="transcript_timestamps.txt"' in cd_ts
+        decoded_name = unquote(cd_ts.split("filename*=UTF-8''", 1)[1])
+        assert decoded_name == "\u0437\u0430\u043f\u0438\u0441\u044c_timestamps.txt"
+        assert resp_txt_ts.text == (
+            "[00:00:00 - 00:00:02]\n"
+            "First line.\n\n"
+            "[00:00:05 - 00:00:09]\n"
+            "Second line.\n"
+        )
+
+        # Empty speech completed job returns empty body "" (not a dummy [00:00:00 - 00:00:00]).
+        resp_empty_ts = await client.get(
+            f"/v1/transcriptions/{empty_speech_job.id}/export?format=txt&timestamps=true",
+        )
+        assert resp_empty_ts.status_code == 200
+        assert resp_empty_ts.text == ""
 
 
 async def test_delete_transcription_409_processing_and_atomic_pii_webhook_scrub() -> None:

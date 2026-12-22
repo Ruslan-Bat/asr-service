@@ -25,16 +25,18 @@
       "directAccessGrantsEnabled": false,
       "serviceAccountsEnabled": false,
       "fullScopeAllowed": true,
-      "rootUrl": "http://localhost:5173",
+      "rootUrl": "http://localhost",
       "redirectUris": [
-        "http://localhost:5173/*"
+        "http://localhost:5173/callback",
+        "http://localhost/callback"
       ],
       "webOrigins": [
-        "http://localhost:5173"
+        "http://localhost:5173",
+        "http://localhost"
       ],
       "attributes": {
         "pkce.code.challenge.method": "S256",
-        "post.logout.redirect.uris": "http://localhost:5173/*"
+        "post.logout.redirect.uris": "http://localhost:5173/*##http://localhost/*"
       },
       "protocolMappers": [
         {

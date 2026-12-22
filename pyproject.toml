@@ -75,6 +75,9 @@ ignore = [
     "S101", # allow assert in tests
 ]
 
+[tool.ruff.lint.isort]
+known-first-party = ["backend", "scripts"]
+
 [tool.ruff.lint.per-file-ignores]
 "backend/tests/**/*.py" = ["S105", "S106", "S108"]
 "backend/migrations/versions/*.py" = ["E501"]
@@ -86,6 +89,7 @@ warn_unused_ignores = true
 warn_redundant_casts = true
 disallow_any_generics = true
 plugins = ["pydantic.mypy"]
+explicit_package_bases = true
 
 [[tool.mypy.overrides]]
 module = [

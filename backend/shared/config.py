@@ -108,7 +108,7 @@ class Settings(BaseSettings):
     webhook_max_attempts: int = Field(default=5, ge=1)
     webhook_timeout_sec: int = Field(default=10, ge=1)
     webhook_claim_lease_sec: int = Field(default=60, ge=5)
-    cors_origins: str = Field(default="http://localhost:5173")
+    cors_origins: str = Field(default="http://localhost:5173,http://localhost")
 
     # Runtime & observability
     log_level: str = Field(default="INFO")

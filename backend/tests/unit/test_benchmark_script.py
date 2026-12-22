@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 
 import pytest
+
 from scripts.benchmark_asr import (
     compute_wer,
     discover_audio_files,

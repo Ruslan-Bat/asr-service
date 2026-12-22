@@ -304,7 +304,9 @@ async def run_benchmark(
                     audio_duration_sec=round(audio_duration, 3),
                     inference_sec=round(infer_sec, 4),
                     rtf=round(rtf, 5),
-                    peak_vram_mb=round(sample_peak_vram, 1) if sample_peak_vram is not None else None,
+                    peak_vram_mb=(
+                        round(sample_peak_vram, 1) if sample_peak_vram is not None else None
+                    ),
                     wer=round(sample_wer, 4) if sample_wer is not None else None,
                     detected_language=result.detected_language,
                     hypothesis_chars=len(result.text),

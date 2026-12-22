@@ -80,6 +80,7 @@ class TranscriptionDetailResponse(BaseModel):
     started_at: datetime | None
     finished_at: datetime | None
     updated_at: datetime
+    transcript_purged_at: datetime | None = None
     media_url: str | None = None
 
 

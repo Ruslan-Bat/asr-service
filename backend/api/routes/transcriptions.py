@@ -384,6 +384,7 @@ async def get_transcription(
         started_at=job.started_at,
         finished_at=job.finished_at,
         updated_at=job.updated_at,
+        transcript_purged_at=job.transcript_purged_at,
         media_url=media_url,
     )
 
@@ -394,6 +395,7 @@ async def export_transcription(
     principal: Annotated[AuthenticatedPrincipal, Depends(require_authenticated_user)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
     export_format: Annotated[ExportFormat, Query(alias="format")] = "txt",
+    timestamps: Annotated[bool, Query()] = False,
 ) -> Response:
     """Export a completed transcript as txt, srt, vtt, or json with RFC 8187 Content-Disposition."""
     job = await _get_owned_job_or_404(session, job_id=job_id, user_id=principal.user_id)
@@ -420,6 +422,7 @@ async def export_transcription(
         duration_sec=job.duration_sec,
         text=job.result_text,
         raw_segments=job.result_segments,
+        timestamps=timestamps,
     )
     return Response(
         content=exported.content,

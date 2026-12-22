@@ -129,8 +129,8 @@ class FasterWhisperEngine:
 
     def load(self) -> None:
         """Load Faster-Whisper model and BatchedInferencePipeline into GPU memory."""
-        import ctranslate2 # pyright: ignore[reportMissingImports]
-        from faster_whisper import BatchedInferencePipeline, WhisperModel # pyright: ignore[reportMissingImports]
+        import ctranslate2  # pyright: ignore[reportMissingImports]
+        from faster_whisper import BatchedInferencePipeline, WhisperModel  # pyright: ignore[reportMissingImports]
 
         supported_types: set[str] | None = None
         try:

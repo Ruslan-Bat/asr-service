@@ -1,4 +1,4 @@
-"""Unit tests for RabbitMQ quorum topology arguments, mandatory publishing, S3 keys, and Settings."""
+"""Unit tests for RabbitMQ quorum topology, mandatory publish, S3 keys, and Settings."""
 
 from __future__ import annotations
 
