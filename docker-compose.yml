@@ -48,6 +48,24 @@ services:
     networks:
       - asr-net
 
+  migrations:
+    build:
+      context: .
+      dockerfile: backend/api/Dockerfile
+    image: asr-api:local
+    restart: "no"
+    command: ["alembic", "upgrade", "head"]
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://asr:asr_dev_password@postgres:5432/asr}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - asr-net
+
   worker:
     build:
       context: .
@@ -85,6 +103,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      migrations:
+        condition: service_completed_successfully
       rabbitmq:
         condition: service_healthy
       seaweedfs:
