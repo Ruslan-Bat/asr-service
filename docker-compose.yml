@@ -1,54 +1,36 @@
 include:
-  - path: docker-compose.infra.yml
+  - docker-compose.infra.yml
 
 services:
-  migrations:
-    image: asr-api:local
-    build:
-      context: .
-      dockerfile: backend/api/Dockerfile
-    restart: "no"
-    command: ["alembic", "upgrade", "head"]
-    environment:
-      DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://asr:asr_dev_password@postgres:5432/asr}
-      LOG_LEVEL: ${LOG_LEVEL:-INFO}
-    depends_on:
-      postgres:
-        condition: service_healthy
-    networks:
-      - asr-net
-
   api:
-    image: asr-api:local
     build:
       context: .
       dockerfile: backend/api/Dockerfile
+    image: asr-api:local
     restart: unless-stopped
-    read_only: true
-    tmpfs:
-      - /tmp:size=64m
     env_file:
       - path: .env
         required: false
     environment:
       DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://asr:asr_dev_password@postgres:5432/asr}
       RABBITMQ_URL: ${RABBITMQ_URL:-amqp://asr:asr_dev_password@rabbitmq:5672/}
-      S3_ENDPOINT_URL: http://seaweedfs:8333
+      S3_ENDPOINT_URL: ${S3_ENDPOINT_URL:-http://seaweedfs:8333}
       S3_PUBLIC_ENDPOINT_URL: ${S3_PUBLIC_ENDPOINT_URL:-http://localhost:8333}
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-asr_s3_access_key}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:-asr_s3_secret_key}
+      S3_BUCKET: ${S3_BUCKET:-asr-media}
       KEYCLOAK_ISSUER: ${KEYCLOAK_ISSUER:-http://localhost/auth/realms/asr}
       KEYCLOAK_JWKS_URL: ${KEYCLOAK_JWKS_URL:-http://keycloak:8080/auth/realms/asr/protocol/openid-connect/certs}
       KEYCLOAK_AUDIENCE: ${KEYCLOAK_AUDIENCE:-asr-api}
-    expose:
-      - "8000"
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://localhost}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
     depends_on:
       postgres:
         condition: service_healthy
       rabbitmq:
         condition: service_healthy
-      seaweedfs-init:
-        condition: service_completed_successfully
-      migrations:
-        condition: service_completed_successfully
+      seaweedfs:
+        condition: service_healthy
       keycloak:
         condition: service_healthy
     healthcheck:
@@ -61,21 +43,20 @@ services:
         ]
       interval: 10s
       timeout: 5s
-      retries: 12
+      retries: 10
       start_period: 15s
     networks:
       - asr-net
 
   worker:
-    image: asr-worker:local
     build:
       context: .
       dockerfile: backend/worker/Dockerfile
       args:
         CUDA_IMAGE: ${CUDA_IMAGE:-nvidia/cuda:12.6.3-cudnn-runtime-ubuntu24.04}
+    image: asr-worker:local
     restart: unless-stopped
     stop_grace_period: 5m
-    read_only: true
     mem_limit: ${WORKER_MEM_LIMIT:-6g}
     tmpfs:
       - /tmp:size=${WORKER_TMP_SIZE:-2g}
@@ -85,12 +66,20 @@ services:
     environment:
       DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://asr:asr_dev_password@postgres:5432/asr}
       RABBITMQ_URL: ${RABBITMQ_URL:-amqp://asr:asr_dev_password@rabbitmq:5672/}
-      S3_ENDPOINT_URL: http://seaweedfs:8333
+      S3_ENDPOINT_URL: ${S3_ENDPOINT_URL:-http://seaweedfs:8333}
       S3_PUBLIC_ENDPOINT_URL: ${S3_PUBLIC_ENDPOINT_URL:-http://localhost:8333}
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-asr_s3_access_key}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:-asr_s3_secret_key}
+      S3_BUCKET: ${S3_BUCKET:-asr-media}
       ASR_ENGINE: ${ASR_ENGINE:-mock}
-      HF_HOME: /home/appuser/.cache/huggingface
-    expose:
-      - "8001"
+      ASR_MODEL_NAME: ${ASR_MODEL_NAME:-large-v3-turbo}
+      ASR_COMPUTE_TYPE: ${ASR_COMPUTE_TYPE:-int8_float16}
+      ASR_BATCH_SIZE: ${ASR_BATCH_SIZE:-4}
+      ASR_BEAM_SIZE: ${ASR_BEAM_SIZE:-2}
+      ASR_CONDITION_ON_PREVIOUS_TEXT: ${ASR_CONDITION_ON_PREVIOUS_TEXT:-false}
+      ASR_CPU_THREADS: ${ASR_CPU_THREADS:-4}
+      HF_HUB_OFFLINE: ${HF_HUB_OFFLINE:-0}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
     volumes:
       - hf_cache:/home/appuser/.cache/huggingface
     depends_on:
@@ -98,10 +87,8 @@ services:
         condition: service_healthy
       rabbitmq:
         condition: service_healthy
-      seaweedfs-init:
-        condition: service_completed_successfully
-      migrations:
-        condition: service_completed_successfully
+      seaweedfs:
+        condition: service_healthy
     healthcheck:
       test:
         [
@@ -112,40 +99,36 @@ services:
         ]
       interval: 15s
       timeout: 5s
-      retries: 20
+      retries: 10
       start_period: 20s
     networks:
       - asr-net
 
   sweeper:
-    image: asr-sweeper:local
     build:
       context: .
       dockerfile: backend/sweeper/Dockerfile
+    image: asr-sweeper:local
     restart: unless-stopped
-    stop_grace_period: 30s
-    read_only: true
-    tmpfs:
-      - /tmp:size=64m
     env_file:
       - path: .env
         required: false
     environment:
       DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://asr:asr_dev_password@postgres:5432/asr}
       RABBITMQ_URL: ${RABBITMQ_URL:-amqp://asr:asr_dev_password@rabbitmq:5672/}
-      S3_ENDPOINT_URL: http://seaweedfs:8333
+      S3_ENDPOINT_URL: ${S3_ENDPOINT_URL:-http://seaweedfs:8333}
       S3_PUBLIC_ENDPOINT_URL: ${S3_PUBLIC_ENDPOINT_URL:-http://localhost:8333}
-    expose:
-      - "8002"
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-asr_s3_access_key}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:-asr_s3_secret_key}
+      S3_BUCKET: ${S3_BUCKET:-asr-media}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
     depends_on:
       postgres:
         condition: service_healthy
       rabbitmq:
         condition: service_healthy
-      seaweedfs-init:
-        condition: service_completed_successfully
-      migrations:
-        condition: service_completed_successfully
+      seaweedfs:
+        condition: service_healthy
     healthcheck:
       test:
         [
@@ -154,10 +137,29 @@ services:
           "-c",
           "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8002/health/ready', timeout=3)",
         ]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    networks:
+      - asr-net
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    image: asr-frontend:local
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m
+      - /var/cache/nginx:size=16m
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/healthz || exit 1"]
       interval: 10s
       timeout: 5s
-      retries: 12
-      start_period: 15s
+      retries: 5
+      start_period: 5s
     networks:
       - asr-net
 
@@ -166,7 +168,7 @@ services:
     restart: unless-stopped
     environment:
       NGINX_ENVSUBST_FILTER: "^S3_CORS_"
-      S3_CORS_ORIGIN_REGEX: ${S3_CORS_ORIGIN_REGEX:-http://localhost:5173}
+      S3_CORS_ORIGIN_REGEX: ${S3_CORS_ORIGIN_REGEX:-http://localhost:5173|http://localhost}
     ports:
       - "80:80"
       - "8333:8333"
@@ -175,18 +177,18 @@ services:
     depends_on:
       api:
         condition: service_healthy
-      seaweedfs:
+      frontend:
         condition: service_healthy
       keycloak:
         condition: service_healthy
-    healthcheck:
-      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:80/openapi.json"]
-      interval: 10s
-      timeout: 5s
-      retries: 12
-      start_period: 5s
+      seaweedfs:
+        condition: service_healthy
     networks:
       - asr-net
 
 volumes:
   hf_cache:
+
+networks:
+  asr-net:
+    name: asr-net

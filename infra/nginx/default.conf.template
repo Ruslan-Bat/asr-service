@@ -1,35 +1,18 @@
-# CORS origin allowlist for S3 presigned media responses (port 8333).
-# Only S3_CORS_* variables are substituted via NGINX_ENVSUBST_FILTER.
-# Separate multiple origins with '|', e.g.: http://localhost:5173|https://asr.example.com
+# Anchored origin whitelist for S3 Presigned GET CORS on :8333.
 map $http_origin $s3_cors_origin {
     default "";
     "~^(${S3_CORS_ORIGIN_REGEX})$" $http_origin;
 }
 
-# ==============================================================================
-# Server 1: Public HTTP API + Keycloak OIDC reverse proxy (port 80)
-# ==============================================================================
 server {
     listen 80;
-    server_name localhost _;
+    server_name _;
 
+    server_tokens off;
     client_max_body_size 512m;
-    client_body_timeout 600s;
-    proxy_read_timeout 600s;
-    proxy_send_timeout 600s;
-    send_timeout 600s;
-    proxy_request_buffering off;
 
-    # Block internal observability endpoints and Keycloak admin/master realm externally.
+    # Block internal observability and Keycloak admin/master paths externally.
     location = /metrics {
-        return 403;
-    }
-
-    location ^~ /metrics/ {
-        return 403;
-    }
-
-    location = /health {
         return 403;
     }
 
@@ -45,23 +28,12 @@ server {
         return 403;
     }
 
-    # FastAPI HTTP API and OpenAPI docs (CORS is managed exclusively by FastAPI).
-    location ^~ /v1/ {
-        proxy_pass http://api:8000;
-        proxy_http_version 1.1;
-        proxy_buffering off;
-        proxy_request_buffering off;
-        proxy_set_header Host $http_host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_set_header Connection "";
-    }
-
+    # OpenAPI / Swagger UI served by FastAPI.
     location = /docs {
         proxy_pass http://api:8000;
         proxy_http_version 1.1;
         proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
     }
@@ -70,86 +42,104 @@ server {
         proxy_pass http://api:8000;
         proxy_http_version 1.1;
         proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
     }
 
-    # Keycloak public realm endpoints and static login resources.
-    location ^~ /auth/realms/asr/ {
-        proxy_pass http://keycloak:8080;
+    # Public ASR REST API: true streaming uploads without proxy disk buffering.
+    # ^~ ensures /v1/* never falls back to SPA index.html (unknown paths return FastAPI JSON 404).
+    location ^~ /v1/ {
+        proxy_pass http://api:8000;
         proxy_http_version 1.1;
-        proxy_buffer_size 128k;
-        proxy_buffers 4 256k;
-        proxy_busy_buffers_size 256k;
+        proxy_request_buffering off;
+        proxy_buffering off;
         proxy_set_header Host $http_host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_set_header X-Forwarded-Host $http_host;
-        proxy_set_header X-Forwarded-Port $server_port;
+        proxy_read_timeout 300s;
+        proxy_send_timeout 300s;
+    }
+
+    # Keycloak public realm endpoints and login theme static assets.
+    location ^~ /auth/realms/asr {
+        proxy_pass http://keycloak:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_buffer_size 128k;
+        proxy_buffers 4 256k;
+        proxy_busy_buffers_size 256k;
     }
 
     location ^~ /auth/resources/ {
         proxy_pass http://keycloak:8080;
         proxy_http_version 1.1;
-        proxy_buffer_size 128k;
-        proxy_buffers 4 256k;
-        proxy_busy_buffers_size 256k;
         proxy_set_header Host $http_host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_set_header X-Forwarded-Host $http_host;
-        proxy_set_header X-Forwarded-Port $server_port;
     }
 
+    location ^~ /auth/js/ {
+        proxy_pass http://keycloak:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    # Deny any other /auth/* path instead of proxying it to the SPA.
+    location ^~ /auth/ {
+        return 403;
+    }
+
+    # Web UI SPA (including /callback and /api-keys client routes); preserves Cache-Control from frontend.
     location / {
-        return 404;
+        proxy_pass http://frontend:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
     }
 }
 
-# ==============================================================================
-# Server 2: S3 Presigned Host proxy to SeaweedFS (port 8333)
-# Preserves Host and raw URI for SigV4 signature verification + Range + CORS.
-# ==============================================================================
+# Dedicated S3 Presigned GET proxy for browser <audio>/<video> Range streaming.
 server {
     listen 8333;
-    server_name localhost _;
+    server_name _;
 
-    client_max_body_size 512m;
-    client_body_timeout 600s;
-    proxy_read_timeout 600s;
-    proxy_send_timeout 600s;
-    send_timeout 600s;
-    proxy_buffering off;
-    proxy_request_buffering off;
+    server_tokens off;
 
     location / {
-        proxy_hide_header Access-Control-Allow-Origin;
-        proxy_hide_header Access-Control-Allow-Methods;
-        proxy_hide_header Access-Control-Allow-Headers;
-        proxy_hide_header Access-Control-Expose-Headers;
-        proxy_hide_header Access-Control-Allow-Credentials;
-
-        if ($request_method = 'OPTIONS') {
-            add_header 'Access-Control-Allow-Origin' $s3_cors_origin always;
-            add_header 'Access-Control-Allow-Methods' 'GET, HEAD, OPTIONS' always;
-            add_header 'Access-Control-Allow-Headers' 'Range, If-Range, Content-Type' always;
-            add_header 'Access-Control-Max-Age' 3600 always;
-            add_header 'Vary' 'Origin' always;
+        if ($request_method = OPTIONS) {
+            add_header Access-Control-Allow-Origin $s3_cors_origin always;
+            add_header Access-Control-Allow-Methods "GET, HEAD, OPTIONS" always;
+            add_header Access-Control-Allow-Headers "Range, Origin, Content-Type" always;
+            add_header Access-Control-Max-Age 3600 always;
+            add_header Vary "Origin" always;
             return 204;
         }
 
-        add_header 'Access-Control-Allow-Origin' $s3_cors_origin always;
-        add_header 'Access-Control-Allow-Methods' 'GET, HEAD, OPTIONS' always;
-        add_header 'Access-Control-Expose-Headers' 'Content-Length, Content-Range, Accept-Ranges, ETag' always;
-        add_header 'Vary' 'Origin' always;
+        if ($request_method !~ ^(GET|HEAD)$) {
+            return 405;
+        }
 
         proxy_pass http://seaweedfs:8333;
         proxy_http_version 1.1;
+        # Preserve Host header (including :8333) so AWS SigV4 signature matches.
         proxy_set_header Host $http_host;
-        proxy_set_header Range $http_range;
-        proxy_set_header If-Range $http_if_range;
-        proxy_set_header Connection "";
+        proxy_buffering off;
+
+        proxy_hide_header Access-Control-Allow-Origin;
+        proxy_hide_header Access-Control-Expose-Headers;
+        add_header Access-Control-Allow-Origin $s3_cors_origin always;
+        add_header Access-Control-Expose-Headers "Content-Length, Content-Range, Accept-Ranges, ETag" always;
+        add_header Vary "Origin" always;
     }
 }

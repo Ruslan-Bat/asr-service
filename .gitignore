@@ -24,3 +24,19 @@ bench_out/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Frontend (Vite + React + TypeScript + Vitest)
+frontend/node_modules/
+frontend/dist/
+frontend/dist-ssr/
+frontend/coverage/
+frontend/.vite/
+frontend/*.tsbuildinfo
+
+# Local Vite env overrides
+frontend/.env
+frontend/.env.local
+frontend/.env.*.local
+
+# npm logs
+npm-debug.log*
